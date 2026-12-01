@@ -36,6 +36,10 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "transport_config.h"
+#if RESCUE_BLUETOOTH_SPP
+#include "rescue_spp.h"
+#endif
 
 // ============================ 1. 引脚 ============================
 #define PWMA 25
@@ -80,6 +84,8 @@ enum MotionState : uint8_t {
 };
 
 enum Mode : uint8_t { M_IDLE, M_VEL, M_DIST, M_TURN };
+void stopMotion(MotionState st);
+void beginMotion(Mode m);
 
 // ============================ 5. 可调参数（NVS 保存） ============================
 struct Params {
@@ -198,23 +204,31 @@ struct PID {
 PID pidL, pidR;
 
 // ============================ 9. 电机输出 ============================
+void writeMotorPwm(uint8_t channel, uint32_t duty) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWriteChannel(channel, duty);
+#else
+  ledcWrite(channel, duty);
+#endif
+}
+
 void setMotor(int ch, int in1, int in2, int pwm) {
   pwm = constrain(pwm, -PWM_MAX, PWM_MAX);
   if (pwm > 0)      pwm = min(PWM_MAX, pwm + (int)P.deadzone);
   else if (pwm < 0) pwm = max(-PWM_MAX, pwm - (int)P.deadzone);
 
   if (pwm > 0) {
-    digitalWrite(in1, HIGH); digitalWrite(in2, LOW);  ledcWrite(ch, pwm);
+    digitalWrite(in1, HIGH); digitalWrite(in2, LOW);  writeMotorPwm(ch, pwm);
   } else if (pwm < 0) {
-    digitalWrite(in1, LOW);  digitalWrite(in2, HIGH); ledcWrite(ch, -pwm);
+    digitalWrite(in1, LOW);  digitalWrite(in2, HIGH); writeMotorPwm(ch, -pwm);
   } else {
-    digitalWrite(in1, LOW);  digitalWrite(in2, LOW);  ledcWrite(ch, 0);
+    digitalWrite(in1, LOW);  digitalWrite(in2, LOW);  writeMotorPwm(ch, 0);
   }
 }
 
 void brakeAll() {
-  digitalWrite(AIN1, HIGH); digitalWrite(AIN2, HIGH); ledcWrite(0, 0);
-  digitalWrite(BIN1, HIGH); digitalWrite(BIN2, HIGH); ledcWrite(1, 0);
+  digitalWrite(AIN1, HIGH); digitalWrite(AIN2, HIGH); writeMotorPwm(0, 0);
+  digitalWrite(BIN1, HIGH); digitalWrite(BIN2, HIGH); writeMotorPwm(1, 0);
   pwmL = pwmR = 0;
   tgtL = tgtR = 0;
 }
@@ -251,7 +265,11 @@ void sendFrame(uint8_t cmd, const uint8_t *data, uint8_t len) {
   buf[4] = cmd;
   if (len) memcpy(buf + 5, data, len);
   buf[5 + len] = crc8(buf + 2, 3 + len);
+#if RESCUE_BLUETOOTH_SPP
+  RescueSpp::send(buf, 6 + len);
+#else
   PROTO.write(buf, 6 + len);
+#endif
 }
 
 void sendAck(uint8_t cmd, uint8_t result) {
@@ -435,8 +453,19 @@ uint8_t rxCrc = 0;
 uint8_t crcFailCount = 0;
 
 void pollSerial() {
-  while (PROTO.available()) {
-    uint8_t b = (uint8_t)PROTO.read();
+  for (int budget = 64; budget > 0; --budget) {
+#if RESCUE_BLUETOOTH_SPP
+    if (RescueSpp::sessionChanged()) {
+      rxState = RX_AA;
+      crcFailCount = 0;
+      stopMotion(estopLatched ? ST_ESTOP : ST_READY);
+    }
+    int value = RescueSpp::readByte();
+#else
+    int value = PROTO.read();
+#endif
+    if (value < 0) break;
+    uint8_t b = (uint8_t)value;
     switch (rxState) {
       case RX_AA:   if (b == 0xAA) rxState = RX_55; break;
       case RX_55:   rxState = (b == 0x55) ? RX_LEN : RX_AA; break;
@@ -603,7 +632,9 @@ void controlStep() {
 // ============================ 12. 初始化 ============================
 void setup() {
   Serial.begin(115200);                                  // USB：调试日志
+#if !RESCUE_BLUETOOTH_SPP
   PROTO.begin(115200, SERIAL_8N1, PROTO_RX, PROTO_TX);    // UART2：对接树莓派
+#endif
   delay(100);
 
   pinMode(E1A, INPUT); pinMode(E1B, INPUT);
@@ -618,10 +649,21 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   pinMode(ESTOP_PIN, INPUT_PULLUP);
 
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttachChannel(PWMA, 20000, 8, 0);
+  ledcAttachChannel(PWMB, 20000, 8, 1);
+#else
   ledcSetup(0, 20000, 8); ledcAttachPin(PWMA, 0);
   ledcSetup(1, 20000, 8); ledcAttachPin(PWMB, 1);
+#endif
 
   brakeAll();
+#if RESCUE_BLUETOOTH_SPP
+  if (!RescueSpp::begin(ESTOP_PIN)) {
+    Serial.println("Bluetooth SPP startup failed");
+    for (;;) delay(1000);  // Motors are braked.
+  }
+#endif
   loadParams();
 
   lastRxMs = millis();
@@ -634,7 +676,11 @@ void setup() {
   Serial.println("=== 电控固件 v3.0 ===");
   Serial.printf("轮径 %.1f mm  轮距 %.1f mm  counts/mm %.3f\n",
                 P.wheel_d, P.wheel_base, countsPerMM());
+#if RESCUE_BLUETOOTH_SPP
+  Serial.println("Rescue-ESP32 蓝牙 SPP 协议就绪");
+#else
   Serial.println("UART2(17/16) 协议就绪 @115200；USB 输出调试日志");
+#endif
   sendEvent(0x00, 0);      // 上电事件（0x00 = BOOT）
 }
 

@@ -12,10 +12,12 @@
 ```
 .
 ├── 05_firmware_v3/              比赛固件（ESP32 / Arduino）
-│   └── 05_firmware_v3.ino
+│   ├── 05_firmware_v3.ino
+│   └── transport_config.h      选择 UART2 或经典蓝牙 SPP
 ├── docs/
 │   └── 通信协议_电控与决策_v3.md   协议规范（给决策侧）
 ├── host/
+│   ├── bluetooth_remote/       Linux 蓝牙遥控界面
 │   └── serial_agent.py          树莓派端 Python 参考实现（含自检）
 ├── double___recode.ino          早期版本（保留，勿删）
 └── README.md
@@ -92,6 +94,16 @@ car.wait_arrive(8)
 
 ---
 
+## 电脑蓝牙遥控
+
+ESP32-WROOM-32E 可以使用内置经典蓝牙与 Linux 电脑直连，无需外接蓝牙模块。固件默认使用树莓派 UART2。要启用蓝牙，在 `05_firmware_v3/transport_config.h` 中将 `RESCUE_BLUETOOTH_SPP` 设为 `1`，再编译上传。每次构建使用一种控制通道。
+
+在电脑运行下面的命令。界面自动寻找 `Rescue-ESP32` 并读取它公布的串口通道。首次配对时按住小车的物理急停按钮，按桌面提示确认配对。使用 `--demo` 可先体验离线遥控。[安装与联调说明](host/bluetooth_remote/README.md)
+
+```bash
+python3 host/bluetooth_remote/remote.py
+```
+
 ## 固件能力
 
 **协议层**
@@ -129,7 +141,7 @@ car.wait_arrive(8)
 
 | 项 | 状态 |
 |---|---|
-| 固件编译验证 | ✅ 通过（284745 字节，21% Flash） |
+| 固件编译验证 | ESP32 Dev Module / Core 2.0.17：UART2 和蓝牙 SPP 两种构建均通过，适配默认分区 |
 | 上位机自检 | ✅ 通过（CRC、组帧、抗干扰、篡改拒绝） |
 | 实机联调 | ⏳ 待完成 |
 | 推板舵机 | ⏳ 接口已留（`0x07`），硬件待定 |
