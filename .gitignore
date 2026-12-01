@@ -1,4 +1,4 @@
-﻿# Arduino 构建产物
+# Arduino 构建产物
 build/
 *.bin
 *.elf
